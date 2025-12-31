@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ML Predictor</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; max-width: 900px; margin: 40px auto; padding: 0 16px; }
+      code { background: #f3f4f6; padding: 2px 6px; border-radius: 6px; }
+      textarea { width: 100%; min-height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+      select, input, button { padding: 10px 12px; font-size: 14px; }
+      button { cursor: pointer; }
+      pre { background: #0b1020; color: #e5e7eb; padding: 12px; border-radius: 10px; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>Decision Tree / Logistic Regression Predictor</h1>
+
+    <p>
+      1) Deploy backend (Render) and set its URL below.<br />
+      2) Click <b>Load schema</b> to get feature names.<br />
+      3) Send a prediction request.
+    </p>
+
+    <div class="row">
+      <label>
+        Backend URL:
+        <input id="apiBase" style="width: 420px" placeholder="https://your-backend.onrender.com" />
+      </label>
+      <button id="loadSchema">Load schema</button>
+    </div>
+
+    <div class="row" style="margin-top: 14px;">
+      <label>
+        Model:
+        <select id="model">
+          <option value="logistic_regression">logistic_regression</option>
+          <option value="decision_tree">decision_tree</option>
+        </select>
+      </label>
+      <button id="predict">Predict</button>
+      <button id="fillZeros" type="button">Fill zeros</button>
+    </div>
+
+    <h3>Questions (enter numeric values)</h3>
+    <div id="questions" style="margin-top: 10px;"></div>
+
+    <h3>Evaluation</h3>
+    <pre id="evaluation">(run a prediction)</pre>
+
+    <details style="margin-top: 14px;">
+      <summary>Advanced: raw payload / response</summary>
+      <h3>Payload (JSON)</h3>
+      <textarea id="payload"></textarea>
+      <h3>Response</h3>
+      <pre id="out">(no response yet)</pre>
+    </details>
+
+    <script>
+      const elBase = document.getElementById('apiBase');
+      const elOut = document.getElementById('out');
+      const elModel = document.getElementById('model');
+      const elPayload = document.getElementById('payload');
+      const elQuestions = document.getElementById('questions');
+      const elEvaluation = document.getElementById('evaluation');
+
+      let currentFeatureNames = [];
+
+      function api(path) {
+        const base = (elBase.value || '').replace(/\/$/, '');
+        return base + path;
+      }
+
+      function renderQuestions(featureNames) {
+        elQuestions.innerHTML = '';
+
+        const helper = document.createElement('div');
+        helper.style.marginBottom = '10px';
+        helper.innerHTML = 'Tip: click <b>Fill zeros</b> for defaults, then edit a few values.';
+        elQuestions.appendChild(helper);
+
+        const grid = document.createElement('div');
+        grid.style.display = 'grid';
+        grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
+        grid.style.gap = '10px';
+
+        for (const name of featureNames) {
+          const wrap = document.createElement('div');
+          wrap.style.display = 'flex';
+          wrap.style.flexDirection = 'column';
+
+          const label = document.createElement('label');
+          label.textContent = name;
+
+          const input = document.createElement('input');
+          input.type = 'number';
+          input.step = 'any';
+          input.placeholder = 'e.g. 0';
+          input.dataset.featureName = name;
+
+          wrap.appendChild(label);
+          wrap.appendChild(input);
+          grid.appendChild(wrap);
+        }
+
+        elQuestions.appendChild(grid);
+      }
+
+      function getFeaturesFromForm() {
+        const features = {};
+        const inputs = elQuestions.querySelectorAll('input[data-feature-name]');
+        for (const input of inputs) {
+          const name = input.dataset.featureName;
+          const raw = (input.value ?? '').trim();
+          // If left blank, send null-ish; backend currently converts missing to NaN.
+          // We prefer sending 0 for blanks to keep demo simple.
+          features[name] = raw === '' ? 0 : Number(raw);
+        }
+        return features;
+      }
+
+      function fillZeros() {
+        const inputs = elQuestions.querySelectorAll('input[data-feature-name]');
+        for (const input of inputs) input.value = '0';
+      }
+
+      function evaluateResponse(resp) {
+        // For the demo dataset (Breast Cancer):
+        // target 0 = malignant, 1 = benign
+        const label = resp.prediction === 1 ? 'Benign' : 'Malignant';
+        const prob = typeof resp.probability === 'number' ? resp.probability : null;
+
+        // Probability in our backend is P(class=1). So for malignant we invert.
+        const confidence = prob === null
+          ? null
+          : (resp.prediction === 1 ? prob : (1 - prob));
+
+        const lines = [];
+        lines.push(`Model: ${resp.model}`);
+        lines.push(`Prediction: ${resp.prediction} (${label})`);
+        if (confidence !== null) lines.push(`Confidence: ${(confidence * 100).toFixed(1)}%`);
+
+        // Simple interpretation text
+        if (label === 'Malignant') {
+          lines.push('Interpretation: Higher concern — consider consulting a professional.');
+        } else {
+          lines.push('Interpretation: Lower concern based on the model output.');
+        }
+
+        return lines.join('\n');
+      }
+
+      async function loadSchema() {
+        elEvaluation.textContent = 'Loading schema...';
+        if (elOut) elOut.textContent = 'Loading schema...';
+
+        const res = await fetch(api('/model-info'));
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+
+        currentFeatureNames = info.feature_names || [];
+        renderQuestions(currentFeatureNames);
+
+        // Build a default payload for the advanced section
+        const features = {};
+        for (const name of currentFeatureNames) features[name] = 0;
+        elPayload.value = JSON.stringify({ model: elModel.value, features }, null, 2);
+
+        elEvaluation.textContent = 'Schema loaded. Fill the form and click Predict.';
+        if (elOut) elOut.textContent = JSON.stringify(info, null, 2);
+      }
+
+      async function predict() {
+        elEvaluation.textContent = 'Predicting...';
+        if (elOut) elOut.textContent = 'Predicting...';
+
+        const body = {
+          model: elModel.value,
+          features: getFeaturesFromForm(),
+        };
+
+        // Keep advanced payload in sync
+        elPayload.value = JSON.stringify(body, null, 2);
+
+        const res = await fetch(api('/predict'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+
+        const text = await res.text();
+        if (elOut) elOut.textContent = text;
+
+        if (!res.ok) {
+          elEvaluation.textContent = 'Error: ' + text;
+          return;
+        }
+
+        const resp = JSON.parse(text);
+        elEvaluation.textContent = evaluateResponse(resp);
+      }
+
+      document.getElementById('loadSchema').addEventListener('click', () => loadSchema().catch(e => {
+        elEvaluation.textContent = e.toString();
+        if (elOut) elOut.textContent = e.toString();
+      }));
+
+      document.getElementById('predict').addEventListener('click', () => predict().catch(e => {
+        elEvaluation.textContent = e.toString();
+        if (elOut) elOut.textContent = e.toString();
+      }));
+
+      document.getElementById('fillZeros').addEventListener('click', () => fillZeros());
+
+      // Helpful defaults for local dev
+      elBase.value = 'http://127.0.0.1:8000';
+      elPayload.value = JSON.stringify({ model: 'logistic_regression', features: {} }, null, 2);
+    </script>
+  </body>
+</html>
